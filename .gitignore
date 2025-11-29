@@ -158,6 +158,8 @@ dist
 .yarn/install-state.gz
 .pnp.\*
 
+.idea/
+
 # wrangler project
 
 .dev.vars*

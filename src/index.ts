@@ -10,9 +10,104 @@
  *
  * Learn more at https://developers.cloudflare.com/workers/
  */
+import { EmailMessage } from 'cloudflare:email';
+import { createEvent } from 'ics';
+import { createMimeMessage } from 'mimetext';
+import PostalMime from 'postal-mime';
+import { CAL_JSON_SCHEMA, CalEventType } from './calJSONSchema';
+
 
 export default {
-	async fetch(request, env, ctx): Promise<Response> {
-		return new Response('Hello World!');
-	},
+	async email(message, env, ctx) {
+		// only allow emails from known addresses
+		const allowList = ['me@andrew-zhu.com', 'andrew@zhu.codes', 'mommothazaz123@gmail.com', 'andrz@seas.upenn.edu', 'aheuser@sas.upenn.edu', 'annika.heuser@gmail.com'];
+		if (allowList.indexOf(message.from) == -1) {
+			message.setReject(`${message.from} is not allowed to use this service`);
+			return;
+		}
+
+		// parse the email
+		const email = await PostalMime.parse(message.raw);
+		console.log('Subject:', email.subject);
+		console.log('Text:', email.text);
+
+		// make an LLM call to extract events
+		const today = new Date();
+		const formattedDate = today.toLocaleDateString('en-US', {
+			weekday: 'long',
+			year: 'numeric',
+			month: 'long',
+			day: 'numeric'
+		});
+		const prompt = [
+			{
+				role: 'system',
+				content: `You are a calendar assistant. The current date is ${formattedDate}. If an event's duration cannot be determined, use one hour as a default.`
+			},
+			{
+				role: 'user',
+				content: `<email>\n<subject>${email.subject}</subject>\n<content>\n${email.text}\n</content>\n</email>\n` +
+					'Please extract all calendar events from this email. Output a list of JSON objects only in the format ```[{"title": "...", "start": "YYYY-MM-DDTHH:mm", "end": "YYYY-MM-DDTHH:mm", "location": "... (or null)"}]```. If there are no calendar events, output `[]`.'
+			}
+		];
+		const response = await env.AI.run('@cf/meta/llama-3.1-8b-instruct-fast', {
+			messages: prompt, response_format: CAL_JSON_SCHEMA
+		}) as any;  // womp womp
+
+		// set up the reply msg
+		const msg = createMimeMessage();
+		msg.setHeader('In-Reply-To', message.headers.get('Message-ID'));
+		msg.setSender({ name: 'Calendar Bot', addr: message.to });
+		msg.setRecipient(message.from);
+		msg.setSubject(`Re: ${message.headers.get('Subject')}`);
+
+		// parse the events and add the reply message
+		const events = response.response as CalEventType[];
+		let eventDetails;
+		if (!events.length) {
+			eventDetails = 'No calendar events were found in this email.';
+		} else {
+			const es = events.map(e => `<p>Title: ${e.title}<br>Start: ${e.start}<br>End: ${e.end}<br>Location: ${e.location}</p>`).join('\n');
+			eventDetails = `<p>I found the following events in this email:</p>\n${es}`;
+
+			let icsIdx = 1;
+			for (const event of events) {
+				const start = new Date(event.start);
+				const end = new Date(event.end);
+				const icsResult = createEvent({
+					start: [start.getFullYear(), start.getMonth() + 1, start.getDate(), start.getHours(), start.getMinutes()],
+					startOutputType: 'local',
+					end: [end.getFullYear(), end.getMonth() + 1, end.getDate(), end.getHours(), end.getMinutes()],
+					title: event.title,
+					location: event.location ?? undefined,
+					status: 'CONFIRMED',
+					busyStatus: 'BUSY'
+				});
+				if (icsResult.error) {
+					eventDetails += `\n<p>WARNING: Could not create calendar event file for event ${icsIdx}: ${icsResult.error.toString()}</p>`;
+				} else {
+					msg.addAttachment({
+						filename: `event${icsIdx}.ics`,
+						contentType: 'text/calendar',
+						data: btoa(icsResult.value!)
+					});
+				}
+				icsIdx++;
+			}
+
+		}
+		msg.addMessage({
+			contentType: 'text/html',
+			data: eventDetails
+		});
+
+		// send reply
+		const replyMessage = new EmailMessage(
+			message.to,
+			message.from,
+			msg.asRaw()
+		);
+
+		await message.reply(replyMessage);
+	}
 } satisfies ExportedHandler<Env>;
