@@ -14,14 +14,14 @@ import { EmailMessage } from 'cloudflare:email';
 import { createEvent } from 'ics';
 import { createMimeMessage } from 'mimetext';
 import PostalMime from 'postal-mime';
+import { ALLOWLIST } from './allowlist';
 import { CAL_JSON_SCHEMA, CalEventType } from './calJSONSchema';
 
 
 export default {
 	async email(message, env, ctx) {
 		// only allow emails from known addresses
-		const allowList = ['me@andrew-zhu.com', 'andrew@zhu.codes', 'mommothazaz123@gmail.com', 'andrz@seas.upenn.edu', 'aheuser@sas.upenn.edu', 'annika.heuser@gmail.com'];
-		if (allowList.indexOf(message.from) == -1) {
+		if (ALLOWLIST.indexOf(message.from) == -1) {
 			message.setReject(`${message.from} is not allowed to use this service`);
 			return;
 		}
@@ -30,6 +30,8 @@ export default {
 		const email = await PostalMime.parse(message.raw);
 		console.log('Subject:', email.subject);
 		console.log('Text:', email.text);
+		const cleanText = email.text?.replace(/<https?:\/\/([-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6})(.*)>/g, '[URL: $1]');
+		console.log('Clean Text:', cleanText);
 
 		// make an LLM call to extract events
 		const today = new Date();
@@ -46,7 +48,7 @@ export default {
 			},
 			{
 				role: 'user',
-				content: `<email>\n<subject>${email.subject}</subject>\n<content>\n${email.text}\n</content>\n</email>\n` +
+				content: `<email>\n<subject>${email.subject}</subject>\n<content>\n${cleanText}\n</content>\n</email>\n` +
 					'Please extract all calendar events from this email. Output a list of JSON objects only in the format ```[{"title": "...", "start": "YYYY-MM-DDTHH:mm", "end": "YYYY-MM-DDTHH:mm", "location": "... (or null)"}]```. If there are no calendar events, output `[]`.'
 			}
 		];
