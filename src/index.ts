@@ -55,24 +55,18 @@ export default {
 		const response = await env.AI.run('@cf/meta/llama-3.1-8b-instruct-fast', {
 			messages: prompt, response_format: CAL_JSON_SCHEMA
 		}) as any;  // womp womp
-
-		// set up the reply msg
-		const msg = createMimeMessage();
-		msg.setHeader('In-Reply-To', message.headers.get('Message-ID'));
-		msg.setSender({ name: 'Calendar Bot', addr: message.to });
-		msg.setRecipient(message.from);
-		msg.setSubject(`Re: ${message.headers.get('Subject')}`);
-
-		// parse the events and add the reply message
 		const events = response.response as CalEventType[];
+		console.log('LLM Response:', JSON.stringify(response));
+
+		// parse the events and create ICS files
 		let eventDetails;
+		const icsFiles: string[] = [];
 		if (!events.length) {
 			eventDetails = 'No calendar events were found in this email.';
 		} else {
 			const es = events.map(e => `<p>Title: ${e.title}<br>Start: ${e.start}<br>End: ${e.end}<br>Location: ${e.location}</p>`).join('\n');
 			eventDetails = `<p>I found the following events in this email:</p>\n${es}`;
 
-			let icsIdx = 1;
 			for (const event of events) {
 				const start = new Date(event.start);
 				const end = new Date(event.end);
@@ -86,22 +80,30 @@ export default {
 					busyStatus: 'BUSY'
 				});
 				if (icsResult.error) {
-					eventDetails += `\n<p>WARNING: Could not create calendar event file for event ${icsIdx}: ${icsResult.error.toString()}</p>`;
+					eventDetails += `\n<p>WARNING: Could not create calendar event file for an event: ${icsResult.error.toString()}</p>`;
 				} else {
-					msg.addAttachment({
-						filename: `event${icsIdx}.ics`,
-						contentType: 'text/calendar',
-						data: btoa(icsResult.value!)
-					});
+					icsFiles.push(icsResult.value!);
 				}
-				icsIdx++;
 			}
-
 		}
+
+		// set up the reply msg
+		const msg = createMimeMessage();
+		msg.setHeader('In-Reply-To', message.headers.get('Message-ID'));
+		msg.setSender({ name: 'Calendar Bot', addr: message.to });
+		msg.setRecipient(message.from);
+		msg.setSubject(`Re: ${message.headers.get('Subject')}`);
 		msg.addMessage({
 			contentType: 'text/html',
 			data: eventDetails
 		});
+		for (let icsIdx = 0; icsIdx < icsFiles.length; icsIdx++) {
+			msg.addAttachment({
+				filename: `event${icsIdx}.ics`,
+				contentType: 'text/calendar',
+				data: btoa(icsFiles[icsIdx])
+			});
+		}
 
 		// send reply
 		const replyMessage = new EmailMessage(
